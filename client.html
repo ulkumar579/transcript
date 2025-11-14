@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Client Panel — Realtime STT</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="container">
+    <div class="header">Client Panel</div>
+
+    <div class="controls">
+      <input id="joinId" placeholder="Enter Session ID" />
+      <button id="joinBtn">Join</button>
+      <button id="startBtn">Start Mic</button>
+    </div>
+
+    <div id="chat" class="chat"></div>
+
+    <div class="input-area">
+      <button id="stopBtn" disabled>Stop Mic</button>
+      <div id="status" style="font-size:13px;color:#666">Disconnected</div>
+    </div>
+  </div>
+
+<script>
+const ws = new WebSocket('ws://localhost:8080');
+const chat = document.getElementById('chat');
+const joinBtn = document.getElementById('joinBtn');
+const startBtn = document.getElementById('startBtn');
+const stopBtn = document.getElementById('stopBtn');
+const joinId = document.getElementById('joinId');
+const statusEl = document.getElementById('status');
+
+let mediaRecorder;
+let currentSessionId;
+
+function addBubble(role, text, ts = new Date()) {
+  const row = document.createElement('div');
+  row.className = 'msg-row ' + (role === 'agent' ? 'agent' : 'client');
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble ' + (role === 'agent' ? 'agent' : 'client');
+  bubble.innerText = text || '';
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  meta.innerText = `${role} • ${ts.toLocaleTimeString()}`;
+  bubble.appendChild(meta);
+  row.appendChild(bubble);
+  chat.appendChild(row);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+ws.onopen = () => { statusEl.innerText = 'Connected to server'; };
+ws.onmessage = (e) => {
+  const data = JSON.parse(e.data);
+  if (data.type === 'joined-success') {
+    currentSessionId = data.sessionId;
+    addBubble('client', `Joined session: ${data.sessionId}`);
+  }
+  if (data.type === 'transcript') {
+    addBubble(data.from === 'agent' ? 'agent' : 'client', data.text || '');
+  }
+  if (data.type === 'agent-joined' || data.type === 'client-joined') {
+    addBubble('client', 'Peer joined the session');
+  }
+};
+
+joinBtn.onclick = () => {
+  const sessionId = joinId.value.trim();
+  if (!sessionId) return alert('Enter session ID');
+  ws.send(JSON.stringify({ type: 'join-session', sessionId }));
+};
+
+// Start mic streaming
+startBtn.onclick = async () => {
+  if (!joinId.value.trim()) return alert('Join a session first');
+  currentSessionId = joinId.value.trim();
+  ws.send(JSON.stringify({ type: 'start-stream', sessionId: currentSessionId }));
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
+
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0 && ws.readyState === WebSocket.OPEN) {
+        e.data.arrayBuffer().then((ab) => ws.send(ab));
+      }
+    };
+
+    mediaRecorder.onstart = () => {
+      addBubble('client', 'Microphone started (streaming)');
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+    };
+
+    mediaRecorder.start(250);
+    statusEl.innerText = 'Streaming mic to server';
+  } catch (err) {
+    console.error(err);
+    alert('Could not access microphone: ' + err.message);
+  }
+};
+
+stopBtn.onclick = () => {
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    mediaRecorder.stop();
+    mediaRecorder.stream.getTracks().forEach(t => t.stop());
+    ws.send(JSON.stringify({ type: 'stop-stream', sessionId: currentSessionId }));
+    addBubble('client', 'Microphone stopped');
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    statusEl.innerText = 'Connected (not streaming)';
+  }
+};
+</script>
+</body>
+</html>

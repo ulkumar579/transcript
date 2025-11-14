@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Agent Panel — Realtime STT</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="container">
+      <div class="header">Agent Panel</div>
+
+      <div class="controls">
+        <button id="createBtn">Create Session</button>
+        <input id="sessionId" placeholder="Session ID" readonly />
+        <button id="startBtn">Start Mic</button>
+      </div>
+
+      <div id="chat" class="chat"></div>
+
+      <div class="input-area">
+        <button id="stopBtn" disabled>Stop Mic</button>
+        <div id="status" style="font-size: 13px; color: #666">Disconnected</div>
+      </div>
+    </div>
+
+    <script>
+      const ws = new WebSocket("ws://localhost:8080");
+      const chat = document.getElementById("chat");
+      const createBtn = document.getElementById("createBtn");
+      const startBtn = document.getElementById("startBtn");
+      const stopBtn = document.getElementById("stopBtn");
+      const sessionIdInput = document.getElementById("sessionId");
+      const statusEl = document.getElementById("status");
+
+      let mediaRecorder;
+      let currentSessionId;
+
+      function addBubble(role, text, ts = new Date()) {
+        const row = document.createElement("div");
+        row.className = "msg-row " + (role === "agent" ? "agent" : "client");
+        const bubble = document.createElement("div");
+        bubble.className = "bubble " + (role === "agent" ? "agent" : "client");
+        bubble.innerText = text || "";
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        meta.innerText = `${role} • ${ts.toLocaleTimeString()}`;
+        bubble.appendChild(meta);
+        row.appendChild(bubble);
+        chat.appendChild(row);
+        // auto scroll
+        chat.scrollTop = chat.scrollHeight;
+      }
+
+      ws.onopen = () => {
+        statusEl.innerText = "Connected to server";
+      };
+      ws.onmessage = (e) => {
+        const data = JSON.parse(e.data);
+        if (data.type === "session-created") {
+          currentSessionId = data.sessionId;
+          sessionIdInput.value = data.sessionId;
+          addBubble("agent", `Session created: ${data.sessionId}`);
+        }
+        if (data.type === "client-joined") {
+          addBubble("agent", "Client joined the session");
+        }
+        if (data.type === "transcript") {
+          // transcripts from server may have isFinal flag
+          addBubble(
+            data.from === "agent" ? "agent" : "client",
+            data.text || ""
+          );
+        }
+        if (data.type === "stream-started") {
+          addBubble("agent", `Deepgram stream started (${data.role})`);
+        }
+      };
+
+      createBtn.onclick = () => {
+        const oldSend = ws.send;
+        ws.send = function (data) {
+          console.log("➡️ SENDING:", data, "TYPE:", typeof data);
+          return oldSend.call(ws, data);
+        };
+        const msg = JSON.stringify({ type: "create-session" });
+        ws.send(msg);
+      };
+
+      // Start mic streaming. We use MediaRecorder (webm/opus) chunks and send them as binary to server.
+      startBtn.onclick = async () => {
+        const sessionId = sessionIdInput.value;
+        if (!sessionId) {
+          alert("Create a session first");
+          return;
+        }
+
+        // tell server to prepare Deepgram socket for agent role
+        ws.send(JSON.stringify({ type: "start-stream", sessionId }));
+
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+          });
+          mediaRecorder = new MediaRecorder(stream, {
+            mimeType: "audio/webm;codecs=opus",
+          });
+
+          mediaRecorder.ondataavailable = (e) => {
+            if (e.data && e.data.size > 0 && ws.readyState === WebSocket.OPEN) {
+              e.data.arrayBuffer().then((ab) => ws.send(ab));
+            }
+          };
+
+          mediaRecorder.onstart = () => {
+            addBubble("agent", "Microphone started (streaming)");
+            startBtn.disabled = true;
+            stopBtn.disabled = false;
+          };
+          mediaRecorder.start(2500); // send every 250ms
+          statusEl.innerText = "Streaming mic to server";
+        } catch (err) {
+          console.error(err);
+          alert("Could not access microphone: " + err.message);
+        }
+      };
+
+      stopBtn.onclick = () => {
+        if (mediaRecorder && mediaRecorder.state !== "inactive") {
+          mediaRecorder.stop();
+          mediaRecorder.stream.getTracks().forEach((t) => t.stop());
+          ws.send(
+            JSON.stringify({ type: "stop-stream", sessionId: currentSessionId })
+          );
+          addBubble("agent", "Microphone stopped");
+          startBtn.disabled = false;
+          stopBtn.disabled = true;
+          statusEl.innerText = "Connected (not streaming)";
+        }
+      };
+    </script>
+  </body>
+</html>
